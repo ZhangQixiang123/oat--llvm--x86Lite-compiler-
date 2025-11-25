@@ -1,0 +1,157 @@
+/*
+ * Multi-Tape Turing Machine Simulator
+ *
+ * This test case stresses register allocation by maintaining many live variables:
+ * - Multiple tape head positions (pos1, pos2, pos3, pos4, pos5)
+ * - Multiple current symbols (s1, s2, s3, s4, s5)
+ * - State variables
+ * - Transition computation intermediate values
+ * - Loop counters and accumulators
+ *
+ * Implements a 5-tape Turing machine simulator with complex state transitions
+ * to maximize register pressure and demonstrate register allocation quality.
+ */
+
+/* Simulate one step of a multi-tape Turing machine
+ * This function has EXTREME register pressure with 15+ live variables
+ */
+int[] simulate_step(int state, int[] tape1, int[] tape2, int[] tape3,
+                    int[] tape4, int[] tape5,
+                    int p1, int p2, int p3, int p4, int p5) {
+    /* Read symbols from all 5 tapes - all become live */
+    var s1 = tape1[p1];
+    var s2 = tape2[p2];
+    var s3 = tape3[p3];
+    var s4 = tape4[p4];
+    var s5 = tape5[p5];
+
+    /* Compute new state based on all symbols - complex arithmetic chain */
+    var temp1 = s1 + s2;
+    var temp2 = s3 + s4;
+    var temp3 = s5 + state;
+    var temp4 = temp1 + temp2;
+    var temp5 = temp3 + temp4;
+    var new_state = (temp5 [&] 15);  /* Keep state in range 0-15 */
+
+    /* Compute write symbols - more live variables */
+    var w1 = (s1 + new_state) [&] 3;
+    var w2 = (s2 + temp1) [&] 3;
+    var w3 = (s3 + temp2) [&] 3;
+    var w4 = (s4 + temp3) [&] 3;
+    var w5 = (s5 + temp4) [&] 3;
+
+    /* Write back to tapes */
+    tape1[p1] = w1;
+    tape2[p2] = w2;
+    tape3[p3] = w3;
+    tape4[p4] = w4;
+    tape5[p5] = w5;
+
+    /* Compute head movements - dependent on written symbols */
+    var move1 = ((w1 + w2) [&] 1) - 1;  /* -1 or 0 */
+    var move2 = ((w2 + w3) [&] 1) - 1;
+    var move3 = ((w3 + w4) [&] 1) - 1;
+    var move4 = ((w4 + w5) [&] 1) - 1;
+    var move5 = ((w5 + w1) [&] 1) - 1;
+
+    /* Compute new positions with bounds checking */
+    var np1 = p1 + move1;
+    var np2 = p2 + move2;
+    var np3 = p3 + move3;
+    var np4 = p4 + move4;
+    var np5 = p5 + move5;
+
+    /* More live values - clamp positions */
+    if (np1 < 0) { np1 = 0; }
+    if (np2 < 0) { np2 = 0; }
+    if (np3 < 0) { np3 = 0; }
+    if (np4 < 0) { np4 = 0; }
+    if (np5 < 0) { np5 = 0; }
+    if (np1 >= 50) { np1 = 49; }
+    if (np2 >= 50) { np2 = 49; }
+    if (np3 >= 50) { np3 = 49; }
+    if (np4 >= 50) { np4 = 49; }
+    if (np5 >= 50) { np5 = 49; }
+
+    /* Pack result - all previous variables still live! */
+    var result = new int[6];
+    result[0] = new_state;
+    result[1] = np1;
+    result[2] = np2;
+    result[3] = np3;
+    result[4] = np4;
+    result[5] = np5;
+
+    return result;
+}
+
+/* Run simulation with maximum register pressure */
+int run_simulation(int[] tape1, int[] tape2, int[] tape3,
+                   int[] tape4, int[] tape5, int steps) {
+    var state = 0;
+    var p1 = 25;  /* Start in middle */
+    var p2 = 25;
+    var p3 = 25;
+    var p4 = 25;
+    var p5 = 25;
+    var checksum = 0;
+
+    /* Main simulation loop - maintains 8+ live values across iterations */
+    for (var i = 0; i < steps; i = i + 1;) {
+        var result = simulate_step(state, tape1, tape2, tape3, tape4, tape5,
+                                   p1, p2, p3, p4, p5);
+
+        /* Extract results - all become live */
+        state = result[0];
+        p1 = result[1];
+        p2 = result[2];
+        p3 = result[3];
+        p4 = result[4];
+        p5 = result[5];
+
+        /* Accumulate checksum - prevents dead code elimination */
+        checksum = checksum + state + p1 + p2 + p3 + p4 + p5;
+    }
+
+    return checksum;
+}
+
+/* Initialize tape with pseudo-random pattern */
+void init_tape(int[] tape, int seed) {
+    for (var i = 0; i < 50; i = i + 1;) {
+        var val = (seed * 17 + i * 23) [&] 3;
+        tape[i] = val;
+    }
+    return;
+}
+
+int program(int argc, string[] argv) {
+    var total_checksum = 0;
+
+    /* Run multiple simulations to amplify register allocation effects */
+    for (var test = 0; test < 10; test = test + 1;) {
+        /* Create 5 tapes */
+        var tape1 = new int[50];
+        var tape2 = new int[50];
+        var tape3 = new int[50];
+        var tape4 = new int[50];
+        var tape5 = new int[50];
+
+        /* Initialize with different patterns */
+        init_tape(tape1, test * 7 + 1);
+        init_tape(tape2, test * 11 + 3);
+        init_tape(tape3, test * 13 + 5);
+        init_tape(tape4, test * 17 + 7);
+        init_tape(tape5, test * 19 + 9);
+
+        /* Run simulation - 50 steps per test */
+        var checksum = run_simulation(tape1, tape2, tape3, tape4, tape5, 50);
+        total_checksum = total_checksum + checksum;
+    }
+
+    print_string("Checksum: ");
+    print_int(total_checksum);
+    print_string("\n");
+
+    return 0;
+}
