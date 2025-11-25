@@ -781,7 +781,155 @@ let print_g {interference; precolored; preference} =
 
 
 let better_layout (f:Ll.fdecl) (live:liveness) : layout =
-  failwith "Backend.better_layout not implemented"
+  let n_arg = ref 0 in
+  let n_spill = ref 0 in
+  let spill () = (incr n_spill; Alloc.LStk (- !n_spill)) in
+
+  (* Allocate function arguments and track them *)
+  let param_locs = ref UidMap.empty in
+  let alloc_arg x =
+    let res =
+      match arg_loc !n_arg with
+      | Alloc.LReg Rcx -> spill ()
+      | loc -> loc
+    in
+    incr n_arg;
+    param_locs := UidMap.add x res !param_locs;
+    res
+  in
+
+  (* Pre-allocate parameters *)
+  let params_with_types = List.combine f.f_param (fst f.f_ty) in
+  let _ = List.iter (fun (x, _) -> ignore (alloc_arg x)) params_with_types in
+
+  (* Available registers: caller_save minus Rax and Rcx *)
+  let palette = LocSet.(caller_save
+                        |> remove (Alloc.LReg Rax)
+                        |> remove (Alloc.LReg Rcx))
+  in
+  let num_colors = LocSet.cardinal palette in
+
+  (* Collect all UIDs that need allocation (excluding parameters) *)
+  let all_uids =
+    fold_fdecl
+      (fun s (x, _) -> s)  (* Parameters are pre-allocated *)
+      (fun s _ -> s)
+      (fun s (x, i) -> if insn_assigns i then UidSet.add x s else s)
+      (fun s _ -> s)
+      UidSet.empty f
+  in
+
+  (* Build interference graph *)
+  let add_edge g u v =
+    if u = v then g else
+    UidMap.update_or (UidSet.singleton v) (UidSet.add v) u g
+  in
+
+  let add_interferences g uid live_set =
+    UidSet.fold (fun v g ->
+      add_edge (add_edge g uid v) v uid
+    ) live_set g
+  in
+
+  (* Build the interference graph - include ALL live variables *)
+  let interference =
+    fold_fdecl
+      (fun g (x, _) -> g)  (* Parameters handled separately *)
+      (fun g _ -> g)
+      (fun g (x, i) ->
+        if insn_assigns i then
+          try
+            let live_out = live.live_out x in
+            (* Add interference with ALL live variables (including parameters) *)
+            add_interferences g x live_out
+          with Not_found -> g
+        else g)
+      (fun g _ -> g)
+      UidMap.empty f
+  in
+
+  (* Get neighbors of a node in interference graph *)
+  let neighbors uid =
+    try UidMap.find uid interference
+    with Not_found -> UidSet.empty
+  in
+
+  (* Graph coloring algorithm using simplify/select *)
+  let color_graph () =
+    let colored = ref !param_locs in  (* Start with pre-colored parameters *)
+    let stack = ref [] in
+    let remaining = ref all_uids in
+
+    (* Simplify phase: remove nodes with degree < num_colors *)
+    while not (UidSet.is_empty !remaining) do
+      let found_low_degree = ref None in
+      UidSet.iter (fun uid ->
+        let nbrs = neighbors uid in
+        (* Count neighbors that are either uncolored OR pre-colored (like parameters) *)
+        let uncolored_nbrs = UidSet.inter nbrs !remaining in
+        let precolored_nbrs = UidSet.filter (fun nbr ->
+          UidMap.mem nbr !colored && not (UidSet.mem nbr !remaining)
+        ) nbrs in
+        let degree = UidSet.cardinal uncolored_nbrs + UidSet.cardinal precolored_nbrs in
+        if degree < num_colors && !found_low_degree = None then
+          found_low_degree := Some uid
+      ) !remaining;
+
+      match !found_low_degree with
+      | Some uid ->
+          stack := uid :: !stack;
+          remaining := UidSet.remove uid !remaining
+      | None ->
+          (* All remaining nodes have high degree - pick one to spill *)
+          let uid = UidSet.choose !remaining in
+          stack := uid :: !stack;
+          remaining := UidSet.remove uid !remaining
+    done;
+
+    (* Select phase: assign colors *)
+    List.iter (fun uid ->
+      let nbrs = neighbors uid in
+      let nbr_colors =
+        UidSet.fold (fun nbr acc ->
+          try LocSet.add (UidMap.find nbr !colored) acc
+          with Not_found -> acc
+        ) nbrs LocSet.empty
+      in
+      let available = LocSet.diff palette nbr_colors in
+      try
+        let color = LocSet.choose available in
+        colored := UidMap.add uid color !colored
+      with Not_found ->
+        (* No color available - spill *)
+        colored := UidMap.add uid (spill ()) !colored
+    ) !stack;
+
+    !colored
+  in
+
+  let coloring = color_graph () in
+
+  (* Build layout *)
+  let lo =
+    fold_fdecl
+      (fun lo (x, _) ->
+        (* Parameters are already in coloring *)
+        let loc = UidMap.find x coloring in
+        (x, loc) :: lo)
+      (fun lo l -> (l, Alloc.LLbl (Platform.mangle l)) :: lo)
+      (fun lo (x, i) ->
+        if insn_assigns i then
+          let loc = UidMap.find x coloring in
+          (x, loc) :: lo
+        else
+          (x, Alloc.LVoid) :: lo)
+      (fun lo _ -> lo)
+      [] f
+  in
+
+  { uid_loc = (fun x -> List.assoc x lo)
+  ; spill_bytes = 8 * !n_spill
+  }
 
 
 (* register allocation options ---------------------------------------------- *)

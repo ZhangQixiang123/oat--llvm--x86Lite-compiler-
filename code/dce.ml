@@ -21,10 +21,27 @@ open Datastructures
 
    Hint: Consider using List.filter
  *)
-let dce_block (lb:uid -> Liveness.Fact.t) 
+let dce_block (lb:uid -> Liveness.Fact.t)
               (ab:uid -> Alias.fact)
               (b:Ll.block) : Ll.block =
-  failwith "Dce.dce_block unimplemented"
+  let is_dead (u:uid) (i:insn) : bool =
+    let live_set = lb u in
+    match i with
+    | Call _ -> false  (* Never remove calls (side effects) *)
+    | Store (_, _, ptr_op) ->
+        (* Store is dead only if pointer is unique AND not live *)
+        (match ptr_op with
+         | Id ptr_uid ->
+             let alias_map = ab u in
+             let ptr_status = UidM.find_or Alias.SymPtr.UndefAlias alias_map ptr_uid in
+             (ptr_status = Alias.SymPtr.Unique) && not (UidS.mem ptr_uid live_set)
+         | _ -> false)  (* Conservative: keep stores to non-ID pointers *)
+    | _ ->
+        (* Other instructions are dead if the UID they define is not live *)
+        not (UidS.mem u live_set)
+  in
+  let live_insns = List.filter (fun (u, i) -> not (is_dead u i)) b.insns in
+  { insns = live_insns; term = b.term }
 
 let run (lg:Liveness.Graph.t) (ag:Alias.Graph.t) (cfg:Cfg.t) : Cfg.t =
 

@@ -34,9 +34,38 @@ type fact = SymPtr.t UidM.t
 
  *)
 let insn_flow ((u,i):uid * insn) (d:fact) : fact =
+  (* Helper to mark an operand as MayAlias if it's already a tracked pointer *)
+  let mark_alias op d = match op with
+    | Id uid when UidM.mem uid d ->
+        (* Only mark as MayAlias if it's already tracked (i.e., it's a pointer) *)
+        UidM.add uid SymPtr.MayAlias d
+    | _ -> d
+  in
+  (* Helper to check if a type is a pointer *)
+  let is_ptr_ty = function
+    | Ptr _ -> true
+    | _ -> false
+  in
   match i with
   | Alloca _ -> UidM.add u SymPtr.Unique d
-  | _ -> failwith "Alias.insn_flow unimplemented"
+  | Load (ptr_ty, _) ->
+      (* Load (Ptr ty, op) loads a value of type ty from a pointer of type Ptr ty *)
+      (match ptr_ty with
+       | Ptr ty when is_ptr_ty ty -> UidM.add u SymPtr.MayAlias d
+       | _ -> d)
+  | Call (ty, _, _) ->
+      (* Call returns type ty *)
+      if is_ptr_ty ty then UidM.add u SymPtr.MayAlias d else d
+  | Bitcast (_, op, dest_ty) ->
+      (* Bitcast returns dest_ty *)
+      let d' = mark_alias op d in
+      if is_ptr_ty dest_ty then UidM.add u SymPtr.MayAlias d' else d'
+  | Gep (_, op, _) ->
+      (* GEP always returns a pointer *)
+      let d' = mark_alias op d in
+      UidM.add u SymPtr.MayAlias d'
+  | Store (_, val_op, _) -> mark_alias val_op d
+  | Binop _ | Icmp _ -> d  (* Non-pointer instructions don't modify alias facts *)
 
 
 (* The flow function across terminators is trivial: they never change alias info *)
@@ -71,7 +100,23 @@ module Fact =
        meet of two SymPtr.t facts.
     *)
     let combine (ds:fact list) : fact =
-      failwith "Alias.Fact.combine not implemented"
+      (* Helper to take the meet of two SymPtr values *)
+      let meet_ptr (p1:SymPtr.t) (p2:SymPtr.t) : SymPtr.t =
+        match p1, p2 with
+        | UndefAlias, x | x, UndefAlias -> x
+        | Unique, Unique -> Unique
+        | MayAlias, _ | _, MayAlias -> MayAlias
+      in
+      (* Merge function for combining two facts *)
+      let merge_facts (f1:fact) (f2:fact) : fact =
+        UidM.merge (fun _ v1_opt v2_opt ->
+          match v1_opt, v2_opt with
+          | None, None -> None
+          | Some v, None | None, Some v -> Some v
+          | Some v1, Some v2 -> Some (meet_ptr v1 v2)
+        ) f1 f2
+      in
+      List.fold_left merge_facts UidM.empty ds
   end
 
 (* instantiate the general framework ---------------------------------------- *)

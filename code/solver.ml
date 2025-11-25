@@ -89,6 +89,26 @@ module Make (Fact : FACT) (Graph : DFA_GRAPH with type fact := Fact.t) =
   struct
 
     let solve (g:Graph.t) : Graph.t =
-      failwith "TODO HW6: Solver.solve unimplemented"
+      let open Graph.NodeS in
+      let worklist = ref (Graph.nodes g) in
+      let current_graph = ref g in
+
+      while not (is_empty !worklist) do
+        let n = choose !worklist in
+        worklist := remove n !worklist;
+
+        let old_out = Graph.out !current_graph n in
+        let pred_set = Graph.preds !current_graph n in
+        let pred_facts = fold (fun p acc -> (Graph.out !current_graph p) :: acc) pred_set [] in
+        let in_fact = Fact.combine pred_facts in
+        let new_out = Graph.flow !current_graph n in_fact in
+
+        if Fact.compare old_out new_out <> 0 then begin
+          current_graph := Graph.add_fact n new_out !current_graph;
+          let succ_set = Graph.succs !current_graph n in
+          worklist := union !worklist succ_set
+        end
+      done;
+      !current_graph
   end
 
